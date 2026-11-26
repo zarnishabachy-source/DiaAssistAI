@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+
+# Secrets & local runtime data
+.env
+backend/data/secret.key
+backend/data/diaassist.db
+backend/data/*.db-journal
+
+# Node / Frontend
+node_modules/
+dist/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
