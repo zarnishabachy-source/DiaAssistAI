@@ -54,13 +54,33 @@ class AccountTests(Base):
         self.assertIsNone(services.user_from_token("garbage"))
 
     def test_signup_validation_and_duplicates(self):
-        services.register_patient("new@x.com", "New Person", "secret1", "Type 2 diabetes")
+        services.register_patient("new@x.com", "New Person", "Secret@123", "Type 2 diabetes")
         with self.assertRaises(ServiceError) as e:
-            services.register_patient("NEW@x.com", "Again", "secret1")
+            services.register_patient("NEW@x.com", "Again", "Secret@123")
         self.assertEqual(e.exception.status, 409)
-        for args in (("bad-email", "A", "secret1"), ("a@b.co", "", "secret1"), ("a@b.co", "A", "123")):
+        for args in (
+            ("bad-email", "A", "Secret@123"),
+            ("a@b.co", "", "Secret@123"),
+            ("a@b.co", "A", "123"),
+            ("a@b.co", "A", "alllower1!"),
+            ("a@b.co", "A", "ALLUPPER1!"),
+            ("a@b.co", "A", "NoDigits!"),
+            ("a@b.co", "A", "NoSpecial1"),
+        ):
             with self.assertRaises(ServiceError):
                 services.register_patient(*args)
+
+    def test_email_verification_flow(self):
+        code = services.request_verification("verify@x.com", {"type": "patient", "email": "verify@x.com"})
+        self.assertEqual(len(code), 6)
+        with self.assertRaises(ServiceError):
+            services.verify_code("verify@x.com", "000000" if code != "000000" else "111111")
+        services.resend_verification("verify@x.com")
+        new_code = services._pending_verifications["verify@x.com"]["code"]
+        data = services.verify_code("VERIFY@x.com ", new_code)
+        self.assertEqual(data["email"], "verify@x.com")
+        with self.assertRaises(ServiceError):
+            services.verify_code("verify@x.com", new_code)
 
     def test_role_pages_are_separate(self):
         with self.assertRaises(ServiceError) as e:
@@ -69,16 +89,16 @@ class AccountTests(Base):
         services.login("sana.malik@diaassist.ai", "doctor123", role="doctor")
 
     def test_new_doctor_needs_admin_approval(self):
-        services.register_doctor("new.doc@x.com", "Dr. New", "secret1", "Endocrinology", "MBBS", 1800, 3)
+        services.register_doctor("new.doc@x.com", "Dr. New", "Secret@123", "Endocrinology", "MBBS", 1800, 3)
         with self.assertRaises(ServiceError) as e:
-            services.login("new.doc@x.com", "secret1")
+            services.login("new.doc@x.com", "Secret@123")
         self.assertIn("approval", e.exception.message)
         self.assertNotIn("Dr. New", [d["name"] for d in services.list_doctors()])
         admin = services.login("admin@diaassist.ai", "admin123")["user"]
         self.assertEqual(services.list_notifications(admin["id"])["unread"], 1)
         pending = next(u for u in services.admin_list_users() if u["email"] == "new.doc@x.com")
         services.admin_set_doctor_approval(pending["doctor_id"], True)
-        services.login("new.doc@x.com", "secret1")
+        services.login("new.doc@x.com", "Secret@123")
         self.assertIn("Dr. New", [d["name"] for d in services.list_doctors()])
 
 
@@ -117,7 +137,7 @@ class BookingTests(Base):
         slots = {s["time"]: s for s in services.get_slots(self.sana["id"], self.monday)["slots"]}
         self.assertFalse(slots["10:00"]["free"])
         self.assertNotIn("patient", slots["10:00"])  # privacy: no other patient's name
-        other = services.register_patient("p2@x.com", "Second Patient", "secret1")
+        other = services.register_patient("p2@x.com", "Second Patient", "Secret@123")
         with self.assertRaises(ServiceError) as e:
             self.book("10:00", patient=other)
         self.assertEqual(e.exception.status, 409)
@@ -160,7 +180,7 @@ class BookingTests(Base):
 
     def test_reschedule_into_taken_slot_is_refused(self):
         a = self.book("09:00")
-        self.book("10:00", patient=services.register_patient("p3@x.com", "Third", "secret1"))
+        self.book("10:00", patient=services.register_patient("p3@x.com", "Third", "Secret@123"))
         with self.assertRaises(ServiceError):
             services.reschedule_appointment(a["id"], self.patient, self.monday, "10:00")
 
@@ -169,7 +189,7 @@ class BookingTests(Base):
         with self.assertRaises(ServiceError):
             services.delete_appointment(a["id"], self.patient)  # still upcoming
         services.cancel_appointment(a["id"], self.patient)
-        stranger = services.register_patient("s@x.com", "Stranger", "secret1")
+        stranger = services.register_patient("s@x.com", "Stranger", "Secret@123")
         with self.assertRaises(ServiceError):
             services.delete_appointment(a["id"], stranger)
         services.delete_appointment(a["id"], self.patient)
@@ -177,7 +197,7 @@ class BookingTests(Base):
 
     def test_patients_cannot_see_each_others_appointments(self):
         a = self.book("09:00")
-        stranger = services.register_patient("s2@x.com", "Stranger", "secret1")
+        stranger = services.register_patient("s2@x.com", "Stranger", "Secret@123")
         with self.assertRaises(ServiceError):
             services.get_appointment(a["id"], stranger["id"])
         with self.assertRaises(ServiceError):
@@ -254,7 +274,7 @@ class MessageTests(Base):
                 services.send_message(self.patient, self.sana["user_id"], body)
         with self.assertRaises(ServiceError):
             services.send_message(self.patient, self.patient["id"], "to myself")
-        stranger = services.register_patient("s3@x.com", "Stranger", "secret1")
+        stranger = services.register_patient("s3@x.com", "Stranger", "Secret@123")
         self.assertEqual(services.message_thread(stranger, self.sana["user_id"]), [])
 
 
@@ -286,7 +306,7 @@ class ChatHistoryTests(Base):
         self.assertEqual(len(services.list_conversations_chat(self.patient["id"], "hba1c")), 1)
         self.assertEqual(len(services.list_conversations_chat(self.patient["id"], "diabetes range")), 1)
         self.assertEqual(services.list_conversations_chat(self.patient["id"], "100%_"), [])
-        stranger = services.register_patient("s4@x.com", "Stranger", "secret1")
+        stranger = services.register_patient("s4@x.com", "Stranger", "Secret@123")
         with self.assertRaises(ServiceError):
             services.chat_messages(cid, stranger["id"])
         with self.assertRaises(ServiceError):
@@ -359,11 +379,11 @@ class Day1ExtrasTests(Base):
         with self.assertRaises(ServiceError):
             services.update_profile(self.patient["id"], "", None)
         with self.assertRaises(ServiceError):
-            services.change_password(self.patient["id"], "wrong", "newsecret")
+            services.change_password(self.patient["id"], "wrong", "NewSecret@123")
         with self.assertRaises(ServiceError):
             services.change_password(self.patient["id"], "patient123", "123")
-        services.change_password(self.patient["id"], "patient123", "newsecret")
-        self.assertEqual(services.login("patient@diaassist.ai", "newsecret")["user"]["name"], "Ayesha Khan")
+        services.change_password(self.patient["id"], "patient123", "NewSecret@123")
+        self.assertEqual(services.login("patient@diaassist.ai", "NewSecret@123")["user"]["name"], "Ayesha Khan")
         with self.assertRaises(ServiceError):
             services.login("patient@diaassist.ai", "patient123")
 

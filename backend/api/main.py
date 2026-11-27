@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 import config  # noqa: E402
-from api import seed, services  # noqa: E402
+from api import db, seed, services  # noqa: E402
 from api.services import ServiceError  # noqa: E402
 
 app = FastAPI(title="DiaAssist API", version="1.0")
@@ -83,6 +83,15 @@ class DoctorSignup(BaseModel):
     fee: int = Field(ge=0)
     experience_years: int = Field(default=0, ge=0)
     bio: str = ""
+
+
+class VerifyCode(BaseModel):
+    email: str
+    code: str
+
+
+class ResendCode(BaseModel):
+    email: str
 
 
 class LoginIn(BaseModel):
@@ -188,15 +197,51 @@ class FeedbackIn(BaseModel):
 # ----------------------------------------------------------------------------- auth
 @app.post("/api/auth/register/patient")
 def register_patient(body: PatientSignup):
-    services.register_patient(body.email, body.name, body.password, body.diabetes_type)
-    return services.login(body.email, body.password, role="patient")
+    email = (body.email or "").strip().lower()
+    services._validate_account(email, body.name, body.password)
+    # Check if email already exists before sending code
+    with db.connect() as c:
+        if c.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    services.request_verification(email, {
+        "type": "patient", "email": email, "name": body.name,
+        "password": body.password, "diabetes_type": body.diabetes_type,
+    })
+    return {"message": "A verification code has been sent to your email.", "email": email, "needs_verification": True}
 
 
 @app.post("/api/auth/register/doctor")
 def register_doctor(body: DoctorSignup):
-    services.register_doctor(body.email, body.name, body.password, body.category, body.qualification,
-                             body.fee, body.experience_years, body.bio)
-    return {"message": "Registration received. An administrator must approve your account before you can log in."}
+    email = (body.email or "").strip().lower()
+    services._validate_account(email, body.name, body.password)
+    with db.connect() as c:
+        if c.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    services.request_verification(email, {
+        "type": "doctor", "email": email, "name": body.name,
+        "password": body.password, "category": body.category,
+        "qualification": body.qualification, "fee": body.fee,
+        "experience_years": body.experience_years, "bio": body.bio,
+    })
+    return {"message": "A verification code has been sent to your email.", "email": email, "needs_verification": True}
+
+
+@app.post("/api/auth/verify")
+def verify_email(body: VerifyCode):
+    data = services.verify_code(body.email, body.code)
+    if data["type"] == "patient":
+        services.register_patient(data["email"], data["name"], data["password"], data.get("diabetes_type", ""))
+        return services.login(data["email"], data["password"], role="patient")
+    else:
+        services.register_doctor(data["email"], data["name"], data["password"], data["category"],
+                                 data["qualification"], data["fee"], data.get("experience_years", 0), data.get("bio", ""))
+        return {"message": "Registration received. An administrator must approve your account before you can log in.", "verified": True}
+
+
+@app.post("/api/auth/resend")
+def resend_code(body: ResendCode):
+    services.resend_verification((body.email or "").strip().lower())
+    return {"message": "A new code has been sent."}
 
 
 @app.post("/api/auth/login")

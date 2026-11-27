@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { api } from '../api.js'
 import { useAuth } from '../auth.jsx'
-import { Err, Ok, Avatar, PasswordInput } from '../components.jsx'
+import { Err, Ok, Avatar, PasswordInput, PasswordRules } from '../components.jsx'
 
 export default function Profile() {
   const { user, setUser } = useAuth()
@@ -43,8 +43,9 @@ export default function Profile() {
         <form className="card" onSubmit={savePassword}>
           <h3>Change password</h3>
           <label style={{ marginTop: 0 }}>Current password</label><PasswordInput required autoComplete="current-password" value={pw.old_password} onChange={(e) => setPw({ ...pw, old_password: e.target.value })} placeholder="••••••••" />
-          <label>New password (at least 6 characters)</label><PasswordInput required minLength={6} autoComplete="new-password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} placeholder="••••••••" />
-          <label>Repeat new password</label><PasswordInput required minLength={6} autoComplete="new-password" value={pw.again} onChange={(e) => setPw({ ...pw, again: e.target.value })} placeholder="••••••••" />
+          <label>New password</label><PasswordInput required minLength={8} autoComplete="new-password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} placeholder="••••••••" />
+          <PasswordRules password={pw.new_password} />
+          <label>Repeat new password</label><PasswordInput required minLength={8} autoComplete="new-password" value={pw.again} onChange={(e) => setPw({ ...pw, again: e.target.value })} placeholder="••••••••" />
           <Err text={pmsg.err} /><Ok text={pmsg.ok} />
           <button className="btn" style={{ marginTop: '1rem' }}>Change password</button>
         </form>

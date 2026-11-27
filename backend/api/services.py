@@ -6,9 +6,15 @@ payment, doctor emergency day-cancel and clinic location changes, notifications,
 patient-doctor messages, blogs, contact messages and the admin approval flow.
 """
 import json
+import os
+import random
 import re
+import smtplib
 import sqlite3
+import threading
+import time
 from datetime import date as Date, datetime, timedelta
+from email.mime.text import MIMEText
 
 from api import db
 
@@ -51,6 +57,99 @@ def notify(c, user_id: int, text: str) -> None:
     c.execute("INSERT INTO notifications(user_id,text,created_at) VALUES (?,?,?)", (user_id, text, db.now_iso()))
 
 
+# ============================================================================ email verification
+# In-memory store for pending verification codes: { email: { code, expires, data } }
+_pending_verifications: dict = {}
+_pending_lock = threading.Lock()
+
+
+def _send_verification_email(email: str, code: str) -> None:
+    """Send a 6-digit verification code using SMTP settings from env, or log to console as fallback."""
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    smtp_from = os.getenv("SMTP_FROM", smtp_user).strip()
+
+    subject = f"DiaAssist – Your verification code is {code}"
+    body = (f"Hello,\n\nYour DiaAssist email verification code is:\n\n"
+            f"    {code}\n\n"
+            f"This code expires in 10 minutes.\n\nIf you didn't request this, please ignore this email.\n\n"
+            f"— DiaAssist AI")
+
+    if not smtp_host or not smtp_user:
+        # No SMTP configured — print code to console for development
+        print(f"[DiaAssist] Verification code for {email}: {code}  (set SMTP_HOST in .env to send real emails)")
+        return
+
+    msg = MIMEText(body, "plain", "utf-8")
+    msg["Subject"] = subject
+    msg["From"] = smtp_from
+    msg["To"] = email
+
+    if smtp_port == 465:
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20) as server:
+            server.login(smtp_user, smtp_pass)
+            server.sendmail(smtp_from, [email], msg.as_string())
+    else:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_pass)
+            server.sendmail(smtp_from, [email], msg.as_string())
+
+
+def request_verification(email: str, signup_data: dict) -> str:
+    """Generate a 6-digit code for a new signup, send it, and store the pending signup data."""
+    code = f"{random.randint(0, 999999):06d}"
+    with _pending_lock:
+        _pending_verifications[email] = {
+            "code": code,
+            "expires": time.time() + 600,  # 10 minutes
+            "data": signup_data,
+        }
+    try:
+        _send_verification_email(email, code)
+    except Exception as exc:
+        print(f"[DiaAssist] Failed to send verification email to {email}: {exc}")
+        # Still keep the code — it's printed to the console for dev
+    return code
+
+
+def verify_code(email: str, code: str) -> dict:
+    """Verify a 6-digit code. Returns the stored signup data, or raises ServiceError."""
+    email = (email or "").strip().lower()
+    with _pending_lock:
+        entry = _pending_verifications.get(email)
+    if not entry:
+        raise ServiceError("No verification pending for this email. Please sign up again.")
+    if time.time() > entry["expires"]:
+        with _pending_lock:
+            _pending_verifications.pop(email, None)
+        raise ServiceError("Verification code has expired. Please sign up again.")
+    if entry["code"] != code.strip():
+        raise ServiceError("Incorrect verification code. Please check and try again.")
+    with _pending_lock:
+        _pending_verifications.pop(email, None)
+    return entry["data"]
+
+
+def resend_verification(email: str) -> None:
+    """Resend verification code for an existing pending signup."""
+    email = (email or "").strip().lower()
+    with _pending_lock:
+        entry = _pending_verifications.get(email)
+    if not entry:
+        raise ServiceError("No verification pending for this email. Please sign up again.")
+    code = f"{random.randint(0, 999999):06d}"
+    with _pending_lock:
+        entry["code"] = code
+        entry["expires"] = time.time() + 600
+    try:
+        _send_verification_email(email, code)
+    except Exception as exc:
+        print(f"[DiaAssist] Failed to resend verification email to {email}: {exc}")
+
+
 # ============================================================================ accounts
 def _user_public(row) -> dict:
     d = dict(row)
@@ -66,13 +165,27 @@ def register_patient(email: str, name: str, password: str, diabetes_type: str = 
     return _create_user(email, name.strip(), password, "patient", diabetes_type)
 
 
+def _validate_password(password: str) -> None:
+    """Enforce strong password rules: 8+ chars, upper, lower, digit, special."""
+    pw = password or ""
+    if len(pw) < 8:
+        raise ServiceError("Password must be at least 8 characters.")
+    if not re.search(r"[A-Z]", pw):
+        raise ServiceError("Password must include at least one uppercase letter.")
+    if not re.search(r"[a-z]", pw):
+        raise ServiceError("Password must include at least one lowercase letter.")
+    if not re.search(r"\d", pw):
+        raise ServiceError("Password must include at least one number.")
+    if not re.search(r"[!@#$%^&*()_+\-=\[\]{};':\"\\|,.<>/?~`]", pw):
+        raise ServiceError("Password must include at least one special character (!@#$%^&* etc).")
+
+
 def _validate_account(email: str, name: str, password: str) -> None:
     if not EMAIL_RE.match(email or ""):
         raise ServiceError("Please enter a valid email address.")
     if not (name or "").strip():
         raise ServiceError("Name is required.")
-    if len(password or "") < 6:
-        raise ServiceError("Password must be at least 6 characters.")
+    _validate_password(password)
 
 
 def _create_user(email, name, password, role, diabetes_type="") -> dict:
@@ -900,8 +1013,7 @@ def update_profile(user_id: int, name: str | None = None, diabetes_type: str | N
 
 
 def change_password(user_id: int, old_password: str, new_password: str) -> None:
-    if len(new_password or "") < 6:
-        raise ServiceError("Password must be at least 6 characters.")
+    _validate_password(new_password)
     with db.connect() as c:
         row = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if row is None or not db.verify_password(old_password or "", row["password_hash"]):

@@ -156,3 +156,27 @@ export function PasswordInput({ className = '', style, ...props }) {
   )
 }
 
+const PASSWORD_CHECKS = [
+  { label: 'At least 8 characters', test: (p) => p.length >= 8 },
+  { label: 'One uppercase letter (A-Z)', test: (p) => /[A-Z]/.test(p) },
+  { label: 'One lowercase letter (a-z)', test: (p) => /[a-z]/.test(p) },
+  { label: 'One number (0-9)', test: (p) => /\d/.test(p) },
+  { label: 'One special character (!@#$%^&* etc)', test: (p) => /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?~`]/.test(p) },
+]
+
+export function PasswordRules({ password = '' }) {
+  return (
+    <ul style={{ listStyle: 'none', padding: 0, margin: '6px 0 0', fontSize: '0.82rem', display: 'grid', gap: 2 }}>
+      {PASSWORD_CHECKS.map((r) => {
+        const pass = r.test(password)
+        return (
+          <li key={r.label} style={{ color: pass ? '#0d7a5f' : '#6b7280', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span aria-hidden="true">{pass ? '✓' : '○'}</span>
+            <span>{r.label}</span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+

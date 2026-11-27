@@ -18,13 +18,16 @@ export function AuthProvider({ children }) {
     api.get('/auth/me').then(setUser).catch(() => setToken(null)).finally(() => setReady(true))
   }, [])
 
-  const login = useCallback(async (email, password, role) => {
-    const res = await api.post('/auth/login', { email, password, role })
+  const acceptSession = useCallback((res) => {
     setToken(res.token); setUser(res.user); writeGuest(false); setGuestState(false)
     return res.user
   }, [])
+  const login = useCallback(async (email, password, role) => {
+    const res = await api.post('/auth/login', { email, password, role })
+    return acceptSession(res)
+  }, [acceptSession])
   const logout = useCallback(() => { setToken(null); setUser(null); writeGuest(false); setGuestState(false) }, [])
   const continueAsGuest = useCallback(() => { writeGuest(true); setGuestState(true) }, [])
 
-  return <Ctx.Provider value={{ user, setUser, ready, login, logout, guest, continueAsGuest }}>{children}</Ctx.Provider>
+  return <Ctx.Provider value={{ user, setUser, ready, login, acceptSession, logout, guest, continueAsGuest }}>{children}</Ctx.Provider>
 }
